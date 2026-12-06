@@ -6,7 +6,8 @@ Hosted (free, Streamlit Community Cloud):   common.settings.DASHBOARD_URL, also 
 
 Four views:
   Live stream     the streaming job's output as it is written: today's alerts, tomorrow's watchlist
-                  from the big-move model, event CARs as windows close, alerts per day, one retailer.
+                  from the big-move model, event CARs as windows close, alerts per day, and one retailer
+                  to follow (its charts, and the event-window table narrowed to its windows).
                   Shows a published run (the online live feed a job writes with --publish-live,
                   src/hosting/live.py: the cloud streamer or a laptop) or, on a computer that can run the
                   job, that job's output folder. The hosted app shows published runs only.
@@ -245,11 +246,14 @@ def render_stream(signals: pd.DataFrame, cars: pd.DataFrame, preds: pd.DataFrame
                            f"moves the next day, against {quiet['next_big'].mean():.1%} of the {len(quiet):,} not flagged "
                            f"({flagged['next_big'].mean() / quiet['next_big'].mean():.1f}× as often).")
 
-    st.subheader("Event windows as they close")
-    if cars.empty:
-        st.caption("No event window has closed yet.")
+    # Following a retailer narrows this table to its own windows: on a big event day dozens of windows
+    # close at once, and the 20 rows shown would otherwise only reach the start of the alphabet.
+    st.subheader("Event windows as they close" + (f" · {focus}" if focus else ""))
+    shown = cars[cars["ticker"] == focus] if focus and not cars.empty else cars
+    if shown.empty:
+        st.caption(f"No event window has closed for {focus} yet." if focus else "No event window has closed yet.")
     else:
-        recent = cars.merge(names, on="ticker", how="left")
+        recent = shown.merge(names, on="ticker", how="left")
         recent = recent[recent["retailer_type"].isin(kinds)].sort_values(["day0_date", "ticker"],
                                                                          ascending=[False, True]).head(20)
         recent = recent.assign(CAR=recent["car"].map(pct), day0_date=recent["day0_date"].dt.date,
