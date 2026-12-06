@@ -69,6 +69,9 @@ LIVE_CACHE_DIR = DATA_DIR / "live"           # the dashboard's local copy of the
 # runs scripts/demo_live.sh on GitHub's servers, so a live run needs no team member's computer.
 STREAMER_REPO = f"{GITHUB_ORG}/live-stream"
 STREAMER_URL = f"https://github.com/{STREAMER_REPO}/actions/workflows/live-stream.yml"
+# The public copy of this repository (decision 0016): every committed file except Yahoo's prices,
+# pushed by scripts/sync_public_repo.sh after each commit or pull on main.
+PUBLIC_REPO = f"{GITHUB_ORG}/Calendar-Effects"
 LINKS = {                                    # where everything is, for pages and cards
     "docs": DOCS_URL,
     "dashboard": DASHBOARD_URL,
@@ -77,6 +80,7 @@ LINKS = {                                    # where everything is, for pages an
     "space": f"https://huggingface.co/spaces/{HF_OWNER}/{HF_REPOS['space']}",
     "huggingface": f"https://huggingface.co/{HF_OWNER}",
     "github": f"https://github.com/{GITHUB_ORG}",
+    "code": f"https://github.com/{PUBLIC_REPO}",
     "streamer": STREAMER_URL,
 }
 
