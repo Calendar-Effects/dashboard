@@ -7,7 +7,7 @@ Hosted (free, Streamlit Community Cloud):   common.settings.DASHBOARD_URL, also 
 Four views:
   Live stream     the streaming job's output as it is written: today's alerts, tomorrow's watchlist
                   from the big-move model, event CARs as windows close, alerts per day, and one retailer
-                  to follow (its charts, and the event-window table narrowed to its windows).
+                  to follow, which narrows the alerts, the watchlist, the windows and the charts to it.
                   Shows a published run (the online live feed a job writes with --publish-live,
                   src/hosting/live.py: the cloud streamer or a laptop) or, on a computer that can run the
                   job, that job's output folder. The hosted app shows published runs only.
@@ -187,9 +187,17 @@ def render_stream(signals: pd.DataFrame, cars: pd.DataFrame, preds: pd.DataFrame
         st.info("No rows for this retailer type yet.")
         return
     typed = set(names.loc[names["retailer_type"].isin(kinds), "ticker"])
+    if focus and focus not in typed:
+        st.info(f"{focus} is not among the retailer types picked, so the page shows all of them.")
+        focus = None
     cars = cars[cars["ticker"].isin(typed)] if not cars.empty else cars
     today = signals["date"].max()
-    on_today = signals[signals["date"] == today]
+    # Following a retailer narrows every alert, score, window and chart on the page to it; only the
+    # counters for the stream's own progress (date reached, days, stock-days) stay whole-run.
+    scoped = signals[signals["ticker"] == focus] if focus else signals
+    shown = cars[cars["ticker"] == focus] if focus and not cars.empty else cars
+    tag = f" · {focus}" if focus else ""
+    on_today = scoped[scoped["date"] == today]
     alerts_today = on_today[(on_today["abnormal_return"] == 1) | (on_today["attention_spike"] == 1)]
 
     c = st.columns(3) + st.columns(3)
@@ -197,17 +205,22 @@ def render_stream(signals: pd.DataFrame, cars: pd.DataFrame, preds: pd.DataFrame
     c[1].metric("Micro-batches" if batches is not None else "Trading days",
                 batches if batches is not None else signals["date"].nunique())
     c[2].metric("Stock-days processed", f"{len(signals):,}")
-    c[3].metric("Abnormal returns today", int((on_today["abnormal_return"] == 1).sum()))
-    c[4].metric("Attention spikes today", int((on_today["attention_spike"] == 1).sum()))
-    c[5].metric("Event windows closed", 0 if cars.empty else len(cars))
+    c[3].metric("Abnormal returns today" + tag, int((on_today["abnormal_return"] == 1).sum()))
+    c[4].metric("Attention spikes today" + tag, int((on_today["attention_spike"] == 1).sum()))
+    c[5].metric("Event windows closed" + tag, 0 if shown.empty else len(shown))
 
     left, right = st.columns(2)
     with left:
-        st.subheader(f"Today's alerts · {today:%a %d %b %Y}")
+        st.subheader(f"Today's alerts{tag} · {today:%a %d %b %Y}")
         st.caption(f"Abnormal return: |move the market model did not expect| ≥ {ABNORMAL_RETURN_Z}× its usual "
                    f"size. Attention spike: Wikipedia views ≥ {ATTENTION_SPIKE_Z} sd above their recent level.")
-        if alerts_today.empty:
-            st.caption("No abnormal return or attention spike today.")
+        if alerts_today.empty and focus and not on_today.empty:
+            r = on_today.iloc[0]
+            move = "no market model yet" if pd.isna(r["z_ar"]) else f"move {pct(r['ar'])}, z {r['z_ar']:.2f}"
+            views = "no attention baseline yet" if pd.isna(r["z_views"]) else f"views z {r['z_views']:.2f}"
+            st.caption(f"{focus}: no abnormal return or attention spike today ({move}; {views}).")
+        elif alerts_today.empty:
+            st.caption(f"No row for {focus} today." if focus else "No abnormal return or attention spike today.")
         else:
             show = alerts_today.assign(
                 alert=alerts_today.apply(lambda r: "both" if r["abnormal_return"] == 1 and r["attention_spike"] == 1
@@ -218,7 +231,7 @@ def render_stream(signals: pd.DataFrame, cars: pd.DataFrame, preds: pd.DataFrame
                          .sort_values("z_ar", key=abs, ascending=False).round(2), hide_index=True,
                          column_config={"ar": "abnormal return", "z_views": "views z"})
     with right:
-        st.subheader("Tomorrow's watchlist · big-move model")
+        st.subheader(f"Tomorrow's watchlist{tag} · big-move model")
         if preds.empty and signals["z_ar"].notna().any():
             st.caption("No model scores in this run: the job started without a trained model. Train it "
                        "(src/ml/train.py) or download it (see About), then restart the job.")
@@ -230,26 +243,39 @@ def render_stream(signals: pd.DataFrame, cars: pd.DataFrame, preds: pd.DataFrame
             preds = preds.merge(names, on="ticker", how="left")
             preds = preds[preds["retailer_type"].isin(kinds)]
             last_day = preds["date"].max()
-            latest = preds[preds["date"] == last_day].sort_values("p_big_move_next", ascending=False)
-            st.caption(f"Scored on {last_day:%d %b %Y} for the next trading day: {int(latest['big_move_alert'].sum())} "
-                       f"of {len(latest)} retailers flagged (top 5% of scores). The five most likely big movers:")
-            st.dataframe(latest.head(5).assign(flagged=latest["big_move_alert"].map({1: "⚑ yes", 0: ""}))
-                         [["ticker", "company", "retailer_type", "p_big_move_next", "flagged"]].round(3),
-                         hide_index=True, column_config={"p_big_move_next": "score"})
+            latest = (preds[preds["date"] == last_day].sort_values("p_big_move_next", ascending=False)
+                      .reset_index(drop=True))
+            latest = latest.assign(rank=latest.index + 1, flagged=latest["big_move_alert"].map({1: "⚑ yes", 0: ""}))
+            cols = ["rank", "ticker", "company", "retailer_type", "p_big_move_next", "flagged"]
+            if focus:
+                mine = latest[latest["ticker"] == focus]
+                if mine.empty:
+                    st.caption(f"No score for {focus} on {last_day:%d %b %Y} yet.")
+                else:
+                    r = mine.iloc[0]
+                    verdict = ("flagged as a likely big mover (top 5% of scores)" if r["big_move_alert"] == 1
+                               else "not flagged (only the top 5% of scores are)")
+                    st.caption(f"Scored on {last_day:%d %b %Y} for the next trading day: {focus} is number "
+                               f"{int(r['rank'])} of {len(latest)}, {verdict}.")
+                    st.dataframe(mine[cols].round(3), hide_index=True, column_config={"p_big_move_next": "score"})
+            else:
+                st.caption(f"Scored on {last_day:%d %b %Y} for the next trading day: {int(latest['big_move_alert'].sum())} "
+                           f"of {len(latest)} retailers flagged (top 5% of scores). The five most likely big movers:")
+                st.dataframe(latest.head(5)[cols].round(3), hide_index=True, column_config={"p_big_move_next": "score"})
             outcome = (signals.sort_values(["ticker", "date"])
                        .assign(next_big=lambda d: d.groupby("ticker")["abnormal_return"].shift(-1))
                        [["ticker", "date", "next_big"]])
             known = preds[preds["date"] < today].merge(outcome, on=["ticker", "date"]).dropna(subset=["next_big"])
+            if focus:
+                known = known[known["ticker"] == focus]
             flagged, quiet = known[known["big_move_alert"] == 1], known[known["big_move_alert"] == 0]
             if len(flagged) and len(quiet) and quiet["next_big"].mean() > 0:
-                st.caption(f"So far: {flagged['next_big'].mean():.0%} of {len(flagged):,} flagged stock-days were big "
-                           f"moves the next day, against {quiet['next_big'].mean():.1%} of the {len(quiet):,} not flagged "
+                st.caption(f"So far{' for ' + focus if focus else ''}: {flagged['next_big'].mean():.0%} of "
+                           f"{len(flagged):,} flagged stock-days were big moves the next day, against "
+                           f"{quiet['next_big'].mean():.1%} of the {len(quiet):,} not flagged "
                            f"({flagged['next_big'].mean() / quiet['next_big'].mean():.1f}× as often).")
 
-    # Following a retailer narrows this table to its own windows: on a big event day dozens of windows
-    # close at once, and the 20 rows shown would otherwise only reach the start of the alphabet.
-    st.subheader("Event windows as they close" + (f" · {focus}" if focus else ""))
-    shown = cars[cars["ticker"] == focus] if focus and not cars.empty else cars
+    st.subheader("Event windows as they close" + tag)
     if shown.empty:
         st.caption(f"No event window has closed for {focus} yet." if focus else "No event window has closed yet.")
     else:
@@ -265,16 +291,16 @@ def render_stream(signals: pd.DataFrame, cars: pd.DataFrame, preds: pd.DataFrame
             st.caption("Next events: " + ", ".join(f"{r.event_type} {r.event_date:%Y-%m-%d}"
                                                    for r in upcoming.itertuples()))
 
-    st.subheader(f"Alerts per trading day · last {lookback} trading days")
+    st.subheader(f"Alerts per trading day{tag} · last {lookback} trading days")
     days = sorted(signals["date"].unique())[-lookback:]
-    window = signals[signals["date"].isin(days)]
+    window = scoped[scoped["date"].isin(days)]
     per_day = window.groupby("date")[["abnormal_return", "attention_spike"]].sum()
     fixed_lines(per_day.rename(columns={"abnormal_return": "abnormal returns",
                                         "attention_spike": "attention spikes"}), [BLUE, ORANGE], "alerts")
 
     if focus:
         st.subheader(f"{focus} · cumulative abnormal return and attention")
-        one = window[window["ticker"] == focus].set_index("date").sort_index()
+        one = window.set_index("date").sort_index()
         if one.empty:
             st.caption("No rows for this retailer in the window yet.")
         else:
